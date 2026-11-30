@@ -1,6 +1,5 @@
 import streamlit as st
 import csv
-import io
 from pathlib import Path
 from supabase import create_client
 
@@ -31,13 +30,12 @@ def get_supabase():
 
 try:
     supabase = get_supabase()
-
 except Exception as error:
     st.error(f"Database connection failed: {error}")
     st.stop()
 
 # ==========================================
-# 3. LOGIN SESSION
+# 3. SESSION STATE
 # ==========================================
 
 if "logged_in" not in st.session_state:
@@ -50,21 +48,16 @@ if "user_email" not in st.session_state:
     st.session_state.user_email = None
 
 # ==========================================
-# 4. LOGIN PAGE
+# 4. LOGIN
 # ==========================================
 
 if not st.session_state.logged_in:
 
     st.title("🎓 Academic Performance Prediction System")
 
-    st.markdown(
-        "### Welcome to the Student Performance Portal"
-    )
+    st.markdown("### Welcome to the Student Performance Portal")
 
-    st.write(
-        "Please log in using your registered "
-        "Admin or Faculty account."
-    )
+    st.write("Login using your registered Admin or Faculty account.")
 
     st.divider()
 
@@ -92,15 +85,12 @@ if not st.session_state.logged_in:
 
             if not email.strip() or not password:
 
-                st.warning(
-                    "Please enter both email and password."
-                )
+                st.warning("Enter email and password.")
 
             else:
 
                 try:
 
-                    # Authenticate user
                     response = supabase.auth.sign_in_with_password({
                         "email": email.strip(),
                         "password": password
@@ -108,7 +98,6 @@ if not st.session_state.logged_in:
 
                     user_id = response.user.id
 
-                    # Retrieve assigned role
                     profile = (
                         supabase.table("profiles")
                         .select("role")
@@ -117,16 +106,13 @@ if not st.session_state.logged_in:
                         .execute()
                     )
 
-                    role = profile.data["role"]
+                    role = profile.data["role"].lower()
 
                     if role not in ["admin", "faculty"]:
 
                         supabase.auth.sign_out()
 
-                        st.error(
-                            "Unauthorized account."
-                        )
-
+                        st.error("Unauthorized account.")
                         st.stop()
 
                     st.session_state.logged_in = True
@@ -137,44 +123,53 @@ if not st.session_state.logged_in:
 
                     st.rerun()
 
-                # EDITED: Display the actual error
                 except Exception as error:
 
-                    st.error(
-                        f"Login error: {error}"
-                    )
+                    st.error(f"Login failed: {error}")
 
     st.stop()
 
 # ==========================================
-# 5. USER INFORMATION AND LOGOUT
+# 5. SIDEBAR
 # ==========================================
 
 st.sidebar.title("🎓 Student Portal")
 
 st.sidebar.success(
-    "Role: " + st.session_state.user_role.upper()
+    f"Role: {st.session_state.user_role.upper()}"
 )
 
 st.sidebar.write(
-    "Email: " + st.session_state.user_email
+    f"Email: {st.session_state.user_email}"
 )
 
 if st.sidebar.button("Logout"):
 
     try:
         supabase.auth.sign_out()
+    except Exception:
+        pass
 
-    finally:
+    st.session_state.logged_in = False
+    st.session_state.user_role = None
+    st.session_state.user_email = None
 
-        st.session_state.logged_in = False
-        st.session_state.user_role = None
-        st.session_state.user_email = None
-
-        st.rerun()
+    st.rerun()
 
 # ==========================================
-# 6. TRAIN LINEAR REGRESSION MODEL
+# 6. DASHBOARD HEADER
+# ==========================================
+
+st.title("📊 Academic Performance Dashboard")
+
+st.write(
+    "Predict student final marks using academic performance indicators."
+)
+
+st.divider()
+
+# ==========================================
+# 7. TRAIN MODEL
 # ==========================================
 
 @st.cache_data
@@ -190,7 +185,7 @@ def train_model(file_modified):
         students = list(csv.DictReader(file))
 
     if not students:
-        raise ValueError("Training dataset is empty.")
+        raise ValueError("Dataset is empty.")
 
     X = []
     Y = []
@@ -205,18 +200,6 @@ def train_model(file_modified):
         ]
 
         target = float(student["final_marks"])
-
-        if not (
-            0 <= row[0] <= 100
-            and 0 <= row[1] <= 100
-            and 0 <= row[2] <= 50
-            and 0 <= row[3] <= 10
-            and 0 <= target <= 100
-        ):
-
-            raise ValueError(
-                "Invalid marks in training dataset."
-            )
 
         X.append(row)
         Y.append(target / 100)
@@ -241,10 +224,7 @@ def train_model(file_modified):
             for i in range(4)
         ]
 
-    X_scaled = [
-        normalize(row)
-        for row in X
-    ]
+    X_scaled = [normalize(row) for row in X]
 
     weights = [0.0] * 4
     bias = sum(Y) / len(Y)
@@ -283,7 +263,7 @@ def train_model(file_modified):
     return weights, bias, minimum, maximum
 
 # ==========================================
-# 7. PREDICT FINAL MARKS
+# 8. PREDICTION FUNCTION
 # ==========================================
 
 def predict_marks(
@@ -311,4 +291,191 @@ def predict_marks(
         for i in range(4)
     ]
 
-    prediction
+    prediction = sum(
+        weights[i] * scaled[i]
+        for i in range(4)
+    ) + bias
+
+    prediction = prediction * 100
+
+    return max(0, min(100, prediction))
+
+# ==========================================
+# 9. DATASET CHECK
+# ==========================================
+
+if not DATASET_FILE.exists():
+
+    st.error(
+        "Training dataset not found. "
+        "Please place student_data.csv inside the dataset folder."
+    )
+
+    st.stop()
+
+# ==========================================
+# 10. MODEL TRAINING
+# ==========================================
+
+try:
+
+    model = train_model(
+        DATASET_FILE.stat().st_mtime
+    )
+
+    st.success("Prediction model is ready.")
+
+except Exception as error:
+
+    st.error(f"Model training failed: {error}")
+    st.stop()
+
+# ==========================================
+# 11. DASHBOARD METRICS
+# ==========================================
+
+try:
+
+    with open(
+        DATASET_FILE,
+        "r",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
+        dataset = list(csv.DictReader(file))
+
+    total_students = len(dataset)
+
+    average_marks = (
+        sum(float(row["final_marks"]) for row in dataset)
+        / total_students
+        if total_students > 0 else 0
+    )
+
+    average_attendance = (
+        sum(float(row["attendance"]) for row in dataset)
+        / total_students
+        if total_students > 0 else 0
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    col1.metric("📚 Total Students", total_students)
+
+    col2.metric(
+        "📊 Average Final Marks",
+        f"{average_marks:.2f}"
+    )
+
+    col3.metric(
+        "📅 Average Attendance",
+        f"{average_attendance:.2f}%"
+    )
+
+except Exception as error:
+
+    st.warning(f"Dashboard metrics unavailable: {error}")
+
+st.divider()
+
+# ==========================================
+# 12. PREDICTION SECTION
+# ==========================================
+
+st.header("🔮 Predict Student Performance")
+
+st.write("Enter the student's academic details below.")
+
+with st.form("prediction_form"):
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+
+        attendance = st.number_input(
+            "Attendance (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=75.0
+        )
+
+        previous_marks = st.number_input(
+            "Previous Marks (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=60.0
+        )
+
+    with col2:
+
+        cie_marks = st.number_input(
+            "CIE Marks (out of 50)",
+            min_value=0.0,
+            max_value=50.0,
+            value=25.0
+        )
+
+        assignment_marks = st.number_input(
+            "Assignment Marks (out of 10)",
+            min_value=0.0,
+            max_value=10.0,
+            value=5.0
+        )
+
+    predict_button = st.form_submit_button(
+        "🚀 Predict Final Marks",
+        use_container_width=True
+    )
+
+# ==========================================
+# 13. DISPLAY PREDICTION
+# ==========================================
+
+if predict_button:
+
+    prediction = predict_marks(
+        attendance,
+        previous_marks,
+        cie_marks,
+        assignment_marks,
+        model
+    )
+
+    st.subheader("Prediction Result")
+
+    st.metric(
+        "Predicted Final Marks",
+        f"{prediction:.2f} / 100"
+    )
+
+    if prediction >= 75:
+
+        st.success("🌟 Excellent Performance")
+
+    elif prediction >= 60:
+
+        st.info("👍 Good Performance")
+
+    elif prediction >= 40:
+
+        st.warning("📚 Average Performance")
+
+    else:
+
+        st.error("⚠️ Student Needs Improvement")
+
+    st.progress(int(prediction))
+
+# ==========================================
+# 14. DATASET VIEWER
+# ==========================================
+
+st.divider()
+
+st.header("📋 Training Dataset")
+
+if st.checkbox("Show Training Dataset"):
+
+    st.dataframe(
+        dataset
