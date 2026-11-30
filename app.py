@@ -4,7 +4,10 @@ import io
 from pathlib import Path
 from supabase import create_client
 
-# Project file paths
+# ==========================================
+# 1. PROJECT CONFIGURATION
+# ==========================================
+
 BASE_PATH = Path(__file__).resolve().parent
 DATASET_FILE = BASE_PATH / "dataset" / "student_data.csv"
 RESULT_FILE = BASE_PATH / "dataset" / "prediction_results_updated.csv"
@@ -15,26 +18,179 @@ st.set_page_config(
     layout="wide"
 )
 
-# Connect to Supabase
-@st.cache_resource
-def get_supabase():
-    return create_client(
-        st.secrets["SUPABASE_URL"],
-        st.secrets["SUPABASE_KEY"]
+
+# ==========================================
+# 2. SUPABASE CONNECTION
+# ==========================================
+
+# Keep a separate Supabase client for each
+# Streamlit user session.
+
+if "supabase_client" not in st.session_state:
+    try:
+        st.session_state.supabase_client = create_client(
+            st.secrets["SUPABASE_URL"],
+            st.secrets["SUPABASE_KEY"]
+        )
+    except Exception as error:
+        st.error("Database connection failed.")
+        st.stop()
+
+supabase = st.session_state.supabase_client
+
+
+# ==========================================
+# 3. LOGIN SESSION
+# ==========================================
+
+if "logged_in" not in st.session_state:
+    st.session_state.logged_in = False
+
+if "user_role" not in st.session_state:
+    st.session_state.user_role = None
+
+if "user_email" not in st.session_state:
+    st.session_state.user_email = None
+
+
+# ==========================================
+# 4. LOGIN PAGE
+# ==========================================
+
+if not st.session_state.logged_in:
+
+    st.title("🎓 Academic Performance Prediction System")
+
+    st.markdown(
+        "### Welcome to the Student Performance Portal"
     )
 
-try:
-    supabase = get_supabase()
-except Exception as error:
-    st.error(f"Database connection failed:{error}")
+    st.write(
+        "Please log in using your registered Admin "
+        "or Faculty account."
+    )
+
+    st.divider()
+
+    col1, col2, col3 = st.columns([1, 2, 1])
+
+    with col2:
+
+        st.subheader("🔐 User Login")
+
+        with st.form("login_form"):
+
+            email = st.text_input(
+                "Email Address"
+            )
+
+            password = st.text_input(
+                "Password",
+                type="password"
+            )
+
+            login_button = st.form_submit_button(
+                "Login",
+                use_container_width=True
+            )
+
+        if login_button:
+
+            if not email.strip() or not password:
+                st.warning(
+                    "Please enter both email and password."
+                )
+
+            else:
+                try:
+
+                    # Authenticate user
+                    response = supabase.auth.sign_in_with_password({
+                        "email": email.strip(),
+                        "password": password
+                    })
+
+                    user_id = response.user.id
+
+                    # Retrieve assigned role
+                    profile = (
+                        supabase.table("profiles")
+                        .select("role")
+                        .eq("id", user_id)
+                        .single()
+                        .execute()
+                    )
+
+                    role = profile.data["role"]
+
+                    if role not in ["admin", "faculty"]:
+
+                        supabase.auth.sign_out()
+
+                        st.error(
+                            "You are not authorized to access this system."
+                        )
+
+                        st.stop()
+
+                    # Save login information
+                    st.session_state.logged_in = True
+                    st.session_state.user_role = role
+                    st.session_state.user_email = email.strip()
+
+                    st.success("Login successful!")
+
+                    st.rerun()
+
+                except Exception:
+                    st.error(
+                        "Login failed. Please check your "
+                        "email, password and account role."
+                    )
+
     st.stop()
 
 
-# Train Linear Regression Model
+# ==========================================
+# 5. USER INFORMATION AND LOGOUT
+# ==========================================
+
+st.sidebar.title("🎓 Student Portal")
+
+st.sidebar.success(
+    "Role: " + st.session_state.user_role.upper()
+)
+
+st.sidebar.write(
+    "Email: " + st.session_state.user_email
+)
+
+if st.sidebar.button("Logout"):
+
+    try:
+        supabase.auth.sign_out()
+    finally:
+        st.session_state.logged_in = False
+        st.session_state.user_role = None
+        st.session_state.user_email = None
+
+        st.rerun()
+
+
+# ==========================================
+# 6. TRAIN LINEAR REGRESSION MODEL
+# ==========================================
+
 @st.cache_data
 def train_model(file_modified):
 
-    with open(DATASET_FILE, "r", newline="", encoding="utf-8") as file:
+    with open(
+        DATASET_FILE,
+        "r",
+        newline="",
+        encoding="utf-8"
+    ) as file:
+
         students = list(csv.DictReader(file))
 
     if not students:
@@ -44,6 +200,7 @@ def train_model(file_modified):
     Y = []
 
     for student in students:
+
         row = [
             float(student["attendance"]),
             float(student["previous_marks"]),
@@ -60,22 +217,37 @@ def train_model(file_modified):
             and 0 <= row[3] <= 10
             and 0 <= target <= 100
         ):
-            raise ValueError("Invalid marks in training dataset.")
+            raise ValueError(
+                "Invalid marks in training dataset."
+            )
 
         X.append(row)
         Y.append(target / 100)
 
-    minimum = [min(row[i] for row in X) for i in range(4)]
-    maximum = [max(row[i] for row in X) for i in range(4)]
+    minimum = [
+        min(row[i] for row in X)
+        for i in range(4)
+    ]
+
+    maximum = [
+        max(row[i] for row in X)
+        for i in range(4)
+    ]
 
     def normalize(row):
+
         return [
-            (row[i] - minimum[i]) / (maximum[i] - minimum[i])
+            (row[i] - minimum[i]) /
+            (maximum[i] - minimum[i])
             if maximum[i] != minimum[i] else 0
+
             for i in range(4)
         ]
 
-    X_scaled = [normalize(row) for row in X]
+    X_scaled = [
+        normalize(row)
+        for row in X
+    ]
 
     weights = [0.0] * 4
     bias = sum(Y) / len(Y)
@@ -85,12 +257,15 @@ def train_model(file_modified):
     n = len(X_scaled)
 
     for epoch in range(epochs):
+
         dw = [0.0] * 4
         db = 0.0
 
         for x, y in zip(X_scaled, Y):
+
             prediction = sum(
-                weights[i] * x[i] for i in range(4)
+                weights[i] * x[i]
+                for i in range(4)
             ) + bias
 
             error = prediction - y
@@ -101,16 +276,26 @@ def train_model(file_modified):
             db += error
 
         for i in range(4):
-            weights[i] -= learning_rate * dw[i] / n
+            weights[i] -= (
+                learning_rate * dw[i] / n
+            )
 
         bias -= learning_rate * db / n
 
     return weights, bias, minimum, maximum
 
 
-# Predict Final Marks
-def predict_marks(attendance, previous_marks,
-                  cie_marks, assignment_marks, model):
+# ==========================================
+# 7. PREDICT FINAL MARKS
+# ==========================================
+
+def predict_marks(
+    attendance,
+    previous_marks,
+    cie_marks,
+    assignment_marks,
+    model
+):
 
     weights, bias, minimum, maximum = model
 
@@ -122,20 +307,34 @@ def predict_marks(attendance, previous_marks,
     ]
 
     scaled = [
-        (values[i] - minimum[i]) / (maximum[i] - minimum[i])
+        (values[i] - minimum[i]) /
+        (maximum[i] - minimum[i])
         if maximum[i] != minimum[i] else 0
+
         for i in range(4)
     ]
 
     prediction = sum(
-        weights[i] * scaled[i] for i in range(4)
+        weights[i] * scaled[i]
+        for i in range(4)
     ) + bias
 
-    return max(0, min(100, prediction * 100))
+    return max(
+        0,
+        min(100, prediction * 100)
+    )
 
 
-# Academic Risk Classification
-def classify_risk(predicted, attendance, cie, assignment):
+# ==========================================
+# 8. ACADEMIC RISK CLASSIFICATION
+# ==========================================
+
+def classify_risk(
+    predicted,
+    attendance,
+    cie,
+    assignment
+):
 
     reasons = []
 
@@ -160,17 +359,26 @@ def classify_risk(predicted, attendance, cie, assignment):
         or assignment < 6
         or predicted < 60
     ):
+
         if attendance < 75:
-            reasons.append("Attendance needs improvement")
+            reasons.append(
+                "Attendance needs improvement"
+            )
 
         if cie < 30:
-            reasons.append("CIE performance needs improvement")
+            reasons.append(
+                "CIE performance needs improvement"
+            )
 
         if assignment < 6:
-            reasons.append("Assignment performance needs improvement")
+            reasons.append(
+                "Assignment performance needs improvement"
+            )
 
         if predicted < 60:
-            reasons.append("Predicted marks need improvement")
+            reasons.append(
+                "Predicted marks need improvement"
+            )
 
         return "Medium Risk", reasons
 
@@ -179,7 +387,10 @@ def classify_risk(predicted, attendance, cie, assignment):
     ]
 
 
-# Read all records from Supabase
+# ==========================================
+# 9. GET STUDENT RECORDS
+# ==========================================
+
 def get_records():
 
     response = (
@@ -192,35 +403,64 @@ def get_records():
     return response.data or []
 
 
-# Website Heading
-st.title("🎓 Academic Performance Prediction System")
+# ==========================================
+# 10. WEBSITE HOME PAGE
+# ==========================================
+
+st.title(
+    "🎓 Academic Performance Prediction System"
+)
 
 st.write(
     "A Machine Learning based system to predict "
-    "student academic performance and identify academic risks."
+    "student academic performance and identify "
+    "academic risks."
 )
 
-st.info("Machine Learning Algorithm: Linear Regression")
+st.info(
+    "Machine Learning Algorithm: Linear Regression"
+)
+
+st.success(
+    "Welcome, " + st.session_state.user_role.upper()
+)
 
 
-# Train Model
+# ==========================================
+# 11. TRAIN MODEL
+# ==========================================
+
 try:
+
     if not DATASET_FILE.exists():
-        raise FileNotFoundError("Student dataset not found.")
+        raise FileNotFoundError(
+            "Student dataset not found."
+        )
 
-    model = train_model(DATASET_FILE.stat().st_mtime)
+    model = train_model(
+        DATASET_FILE.stat().st_mtime
+    )
 
-    st.success("Machine Learning Model Trained Successfully!")
+    st.success(
+        "Machine Learning Model Trained Successfully!"
+    )
 
 except Exception as error:
-    st.error("Unable to train model: " + str(error))
+
+    st.error(
+        "Unable to train model: " + str(error)
+    )
+
     st.stop()
 
 
 st.divider()
 
 
-# Student Details
+# ==========================================
+# 12. STUDENT DETAILS
+# ==========================================
+
 st.header("📝 Enter Student Details")
 
 name = st.text_input("Student Name")
@@ -228,6 +468,7 @@ name = st.text_input("Student Name")
 col1, col2 = st.columns(2)
 
 with col1:
+
     attendance = st.number_input(
         "Attendance (%)",
         min_value=0.0,
@@ -243,6 +484,7 @@ with col1:
     )
 
 with col2:
+
     cie_marks = st.number_input(
         "CIE Marks (out of 50)",
         min_value=0.0,
@@ -258,13 +500,20 @@ with col2:
     )
 
 
-# Prediction
+# ==========================================
+# 13. PREDICTION
+# ==========================================
+
 if st.button("Predict Marks"):
 
     if not name.strip():
-        st.warning("Please enter student name.")
+
+        st.warning(
+            "Please enter student name."
+        )
 
     else:
+
         predicted_marks = predict_marks(
             attendance,
             previous_marks,
@@ -281,6 +530,7 @@ if st.button("Predict Marks"):
         )
 
         st.divider()
+
         st.header("📊 Prediction Result")
 
         st.metric(
@@ -292,49 +542,72 @@ if st.button("Predict Marks"):
 
         if risk == "High Risk":
             st.error("🔴 High Risk")
+
         elif risk == "Medium Risk":
             st.warning("🟡 Medium Risk")
+
         else:
             st.success("🟢 Low Risk")
 
-        st.subheader("🚨 Early Warning Information")
+        st.subheader(
+            "🚨 Early Warning Information"
+        )
 
         for reason in reasons:
             st.write("- " + reason)
 
         st.info(
-            "Faculty Recommendation: Monitor student progress "
-            "and provide academic support according to individual needs."
+            "Faculty Recommendation: Monitor student "
+            "progress and provide academic support "
+            "according to individual needs."
         )
 
-        # Save record permanently in Supabase
+        # Save to Supabase
         try:
+
             student_record = {
                 "student_name": name.strip(),
                 "attendance": attendance,
                 "previous_marks": previous_marks,
                 "cie_marks": cie_marks,
                 "assignment_marks": assignment_marks,
-                "predicted_marks": round(predicted_marks, 2),
+                "predicted_marks": round(
+                    predicted_marks, 2
+                ),
                 "risk_category": risk,
                 "warning_information": "; ".join(reasons)
             }
 
-            supabase.table("student_records").insert(
+            supabase.table(
+                "student_records"
+            ).insert(
                 student_record
             ).execute()
 
-            st.success("Student record saved permanently in database!")
+            st.success(
+                "Student record saved permanently in database!"
+            )
 
         except Exception as error:
-            st.error("Unable to save student record: " + str(error))
+
+            st.error(
+                "Unable to save student record: "
+                + str(error)
+            )
 
 
-# Faculty Dashboard
+# ==========================================
+# 14. FACULTY ACADEMIC RISK DASHBOARD
+# ==========================================
+
 st.divider()
-st.header("📊 Faculty Academic Risk Dashboard")
+
+st.header(
+    "📊 Faculty Academic Risk Dashboard"
+)
 
 try:
+
     records = get_records()
 
     if records:
@@ -365,43 +638,77 @@ try:
         c4.metric("Low Risk", low)
 
         # Risk Distribution
-        st.subheader("Academic Risk Distribution")
+        st.subheader(
+            "Academic Risk Distribution"
+        )
 
-        st.write("🔴 High Risk:", high, "students")
+        st.write(
+            "🔴 High Risk:", high, "students"
+        )
+
         st.progress(high / total)
 
-        st.write("🟡 Medium Risk:", medium, "students")
+        st.write(
+            "🟡 Medium Risk:", medium, "students"
+        )
+
         st.progress(medium / total)
 
-        st.write("🟢 Low Risk:", low, "students")
+        st.write(
+            "🟢 Low Risk:", low, "students"
+        )
+
         st.progress(low / total)
 
-        # Faculty Early Warning
-        st.subheader("🚨 Faculty Early Warning List")
+        # Early Warning List
+        st.subheader(
+            "🚨 Faculty Early Warning List"
+        )
 
         warning_records = [
             r for r in records
             if r["risk_category"] in [
-                "High Risk", "Medium Risk"
+                "High Risk",
+                "Medium Risk"
             ]
         ]
 
         if warning_records:
-            for index, record in enumerate(warning_records, 1):
+
+            for index, record in enumerate(
+                warning_records, 1
+            ):
 
                 with st.expander(
                     f"{index}. {record['student_name']} - "
                     f"{record['risk_category']}"
                 ):
 
-                    st.write("Predicted Marks:", record["predicted_marks"])
-                    st.write("Attendance:", record["attendance"], "%")
-                    st.write("Previous Marks:", record["previous_marks"])
-                    st.write("CIE Marks:", record["cie_marks"], "/50")
+                    st.write(
+                        "Predicted Marks:",
+                        record["predicted_marks"]
+                    )
+
+                    st.write(
+                        "Attendance:",
+                        record["attendance"], "%"
+                    )
+
+                    st.write(
+                        "Previous Marks:",
+                        record["previous_marks"]
+                    )
+
+                    st.write(
+                        "CIE Marks:",
+                        record["cie_marks"], "/50"
+                    )
+
                     st.write(
                         "Assignment Marks:",
                         record["assignment_marks"], "/10"
                     )
+
                     st.write(
                         "Warning:",
                         record["warning_information"]
@@ -409,39 +716,68 @@ try:
 
                     st.write(
                         "**Suggested Faculty Action:** "
-                        "Provide academic guidance, monitor progress "
-                        "and arrange additional support."
+                        "Provide academic guidance, monitor "
+                        "progress and arrange additional support."
                     )
+
         else:
+
             st.success(
                 "No students currently require additional monitoring."
             )
 
         # All Student Records
-        st.subheader("📚 All Student Records")
+        st.subheader(
+            "📚 All Student Records"
+        )
 
-        for index, record in enumerate(records, 1):
+        for index, record in enumerate(
+            records, 1
+        ):
 
             with st.expander(
                 f"Student {index}: {record['student_name']}"
             ):
 
-                st.write("Attendance:", record["attendance"], "%")
-                st.write("Previous Marks:", record["previous_marks"])
-                st.write("CIE Marks:", record["cie_marks"], "/50")
+                st.write(
+                    "Attendance:",
+                    record["attendance"], "%"
+                )
+
+                st.write(
+                    "Previous Marks:",
+                    record["previous_marks"]
+                )
+
+                st.write(
+                    "CIE Marks:",
+                    record["cie_marks"], "/50"
+                )
+
                 st.write(
                     "Assignment Marks:",
                     record["assignment_marks"], "/10"
                 )
-                st.write("Predicted Marks:", record["predicted_marks"])
-                st.write("Risk Category:", record["risk_category"])
+
+                st.write(
+                    "Predicted Marks:",
+                    record["predicted_marks"]
+                )
+
+                st.write(
+                    "Risk Category:",
+                    record["risk_category"]
+                )
+
                 st.write(
                     "Warning:",
                     record["warning_information"]
                 )
 
         # CSV Export
-        st.subheader("📥 Download Student Records")
+        st.subheader(
+            "📥 Download Student Records"
+        )
 
         csv_buffer = io.StringIO()
 
@@ -464,15 +800,27 @@ try:
         writer.writeheader()
 
         for record in records:
+
             writer.writerow({
+
                 "Student Name": record["student_name"],
+
                 "Attendance": record["attendance"],
+
                 "Previous Marks": record["previous_marks"],
+
                 "CIE Marks": record["cie_marks"],
+
                 "Assignment Marks": record["assignment_marks"],
+
                 "Predicted Marks": record["predicted_marks"],
+
                 "Risk Category": record["risk_category"],
-                "Warning Information": record["warning_information"]
+
+                "Warning Information": record[
+                    "warning_information"
+                ]
+
             })
 
         csv_data = csv_buffer.getvalue()
@@ -484,8 +832,9 @@ try:
             mime="text/csv"
         )
 
-        # Save a local CSV copy when running locally
+        # Local CSV copy
         try:
+
             RESULT_FILE.parent.mkdir(
                 parents=True,
                 exist_ok=True
@@ -504,7 +853,15 @@ try:
             pass
 
     else:
-        st.info("No student predictions available. Add student details first.")
+
+        st.info(
+            "No student predictions available. "
+            "Add student details first."
+        )
 
 except Exception as error:
-    st.error("Unable to load student records: " + str(error))
+
+    st.error(
+        "Unable to load student records: "
+        + str(error)
+    )
