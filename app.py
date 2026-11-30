@@ -479,3 +479,5 @@ if st.checkbox("Show Training Dataset"):
 
     st.dataframe(
         dataset
+        use_container_width=true
+    )
